@@ -9,6 +9,8 @@ import type {
   LedgerEntry,
   MilkSale,
   PeriodSummary,
+  SalePaymentMethod,
+  SalePaymentStatus,
   SummaryPeriod,
   TargetProgress,
   UnifiedTransactionItem,
@@ -121,6 +123,84 @@ export function calculateSaleTotal(quantityLiters: number, pricePerLiter: number
   return roundMoney(quantityLiters * pricePerLiter);
 }
 
+export interface SalePaymentBreakdown {
+  paymentMethod: SalePaymentMethod;
+  paidAmount: number;
+  dueAmount: number;
+  paymentStatus: SalePaymentStatus;
+  valid: boolean;
+  error?: string;
+}
+
+/**
+ * Computes and strictly validates Cash vs Due sale payment breakdown.
+ * Cash => paid = total, due = 0, status = 'paid'.
+ * Due  => 0 <= amountReceivedNow <= total, due = total - paid.
+ */
+export function resolveSalePaymentBreakdown(
+  totalAmount: number,
+  paymentMethod: SalePaymentMethod,
+  rawAmountReceivedNow: number,
+): SalePaymentBreakdown {
+  const total = roundMoney(Math.max(0, totalAmount));
+  if (paymentMethod === 'cash') {
+    return {
+      paymentMethod: 'cash',
+      paidAmount: total,
+      dueAmount: 0,
+      paymentStatus: 'paid',
+      valid: true,
+    };
+  }
+
+  const received = Number.isFinite(rawAmountReceivedNow) ? roundMoney(rawAmountReceivedNow) : 0;
+  if (received < 0) {
+    return {
+      paymentMethod: 'due',
+      paidAmount: 0,
+      dueAmount: total,
+      paymentStatus: 'due',
+      valid: false,
+      error: 'জমা দেওয়ার পরিমাণ শূন্যের কম হতে পারবে না।',
+    };
+  }
+  if (received > total) {
+    return {
+      paymentMethod: 'due',
+      paidAmount: total,
+      dueAmount: 0,
+      paymentStatus: 'paid',
+      valid: false,
+      error: 'জমা দেওয়ার পরিমাণ মোট বিলের বেশি হতে পারবে না।',
+    };
+  }
+
+  const dueAmount = roundMoney(total - received);
+  const paymentStatus: SalePaymentStatus =
+    dueAmount === 0 ? 'paid' : received > 0 ? 'partial' : 'due';
+
+  return {
+    paymentMethod: 'due',
+    paidAmount: received,
+    dueAmount,
+    paymentStatus,
+    valid: true,
+  };
+}
+
+export function getPaymentMethodLabel(method?: SalePaymentMethod): string {
+  if (method === 'cash') return 'নগদ';
+  if (method === 'due') return 'বাকি';
+  return 'হিসাব';
+}
+
+export function getPaymentStatusLabel(status?: SalePaymentStatus): string {
+  if (status === 'paid') return 'পরিশোধিত';
+  if (status === 'partial') return 'আংশিক জমা';
+  if (status === 'due') return 'বাকি';
+  return '';
+}
+
 export function calculateExpenseTotal(
   quantity: number,
   unitPrice: number,
@@ -178,32 +258,43 @@ export function buildCustomerLedger(
 ): LedgerEntry[] {
   const entries: LedgerEntry[] = [];
 
+  const linkedSaleIds = new Set(milkSales.filter((s) => s.customerId === customerId).map((s) => s.id));
+
   for (const sale of milkSales) {
     if (sale.customerId !== customerId) continue;
+    const methodLabel = sale.paymentMethod ? ` · ${getPaymentMethodLabel(sale.paymentMethod)}` : '';
     entries.push({
       id: `sale-${sale.id}`,
       kind: 'sale',
       date: sale.date,
       recordedAt: sale.recordedAt,
       title: `দুধ বিক্রি · ${roundLiters(sale.quantityLiters)} লিটার`,
-      subtitle: `${formatCurrency(sale.pricePerLiter)}/লিটার${sale.note ? ` · ${sale.note}` : ''}`,
+      subtitle: `${formatCurrency(sale.pricePerLiter)}/লিটার${methodLabel}${sale.note ? ` · ${sale.note}` : ''}`,
       amount: sale.totalAmount,
       quantityLiters: sale.quantityLiters,
       pricePerLiter: sale.pricePerLiter,
+      paymentMethod: sale.paymentMethod,
+      paymentStatus: sale.paymentStatus,
+      paidAmount: sale.paidAmount,
+      dueAmount: sale.dueAmount,
       sale,
     });
   }
 
   for (const payment of customerPayments) {
     if (payment.customerId !== customerId) continue;
+    // Skip redundant auto-linked sale payment rows when parent sale is already displayed
+    if (payment.sourceSaleId && linkedSaleIds.has(payment.sourceSaleId)) continue;
+    const isDueCollection = payment.paymentKind === 'due_collection' || !payment.sourceSaleId;
     entries.push({
       id: `pay-${payment.id}`,
       kind: 'payment',
       date: payment.date,
       recordedAt: payment.recordedAt,
-      title: 'পেমেন্ট গ্রহণ',
+      title: isDueCollection ? 'বাকি আদায় (পেমেন্ট গ্রহণ)' : 'পেমেন্ট গ্রহণ',
       subtitle: payment.note ? payment.note : 'নগদ / পরিশোধিত',
       amount: payment.amount,
+      paymentKind: payment.paymentKind,
       payment,
     });
   }
@@ -584,27 +675,41 @@ export function buildUnifiedActivityList(
 ): UnifiedTransactionItem[] {
   const items: UnifiedTransactionItem[] = [];
 
+  const existingSaleIds = new Set(milkSales.map((s) => s.id));
+
   for (const sale of milkSales) {
+    const methodSuffix =
+      sale.paymentMethod === 'cash'
+        ? ' (নগদ)'
+        : sale.paymentMethod === 'due'
+        ? ' (বাকি)'
+        : '';
     items.push({
       id: `sale-${sale.id}`,
       kind: 'sale',
       date: sale.date,
       recordedAt: sale.recordedAt,
-      title: `${sale.customerName} - ${roundLiters(sale.quantityLiters)} লিটার দুধ বিক্রি`,
+      title: `${sale.customerName} - ${roundLiters(sale.quantityLiters)} লিটার দুধ বিক্রি${methodSuffix}`,
       subtitle: `${formatCurrency(sale.pricePerLiter)}/লিটার${sale.note ? ` · ${sale.note}` : ''}`,
       amount: sale.totalAmount,
       isIncome: true,
+      paymentMethod: sale.paymentMethod,
+      paymentStatus: sale.paymentStatus,
+      paidAmount: sale.paidAmount,
+      dueAmount: sale.dueAmount,
       sale,
     });
   }
 
   for (const payment of customerPayments) {
+    // Do not duplicate auto-linked upfront/cash payment rows alongside their parent sale row
+    if (payment.sourceSaleId && existingSaleIds.has(payment.sourceSaleId)) continue;
     items.push({
       id: `pay-${payment.id}`,
       kind: 'payment',
       date: payment.date,
       recordedAt: payment.recordedAt,
-      title: `${payment.customerName} - জমা দিয়েছে`,
+      title: `${payment.customerName} - বাকি জমা দিয়েছে`,
       subtitle: payment.note ? payment.note : 'পেমেন্ট গ্রহণ',
       amount: payment.amount,
       isIncome: true,

@@ -2,6 +2,9 @@ export type DateFormatOption = 'DD/MM/YYYY' | 'YYYY-MM-DD' | 'DD MMM YYYY';
 export type ThemeMode = 'light' | 'dark';
 export type SyncStatus = 'offline' | 'pending' | 'syncing' | 'synced' | 'failed';
 export type ReportPeriod = 'daily' | 'weekly' | 'monthly' | 'yearly';
+export type SalePaymentMethod = 'cash' | 'due';
+export type SalePaymentStatus = 'paid' | 'partial' | 'due';
+export type PaymentKind = 'sale_cash' | 'sale_initial' | 'due_collection';
 export type AppTab =
   | 'dashboard'
   | 'sales'
@@ -23,6 +26,10 @@ export interface UnifiedTransactionItem {
   subtitle: string;
   amount: number;
   isIncome: boolean;
+  paymentMethod?: SalePaymentMethod;
+  paymentStatus?: SalePaymentStatus;
+  paidAmount?: number;
+  dueAmount?: number;
   sale?: MilkSale;
   payment?: CustomerPayment;
   expense?: Expense;
@@ -108,6 +115,10 @@ export interface MilkSale {
   quantityLiters: number;
   pricePerLiter: number;
   totalAmount: number;
+  paymentMethod?: SalePaymentMethod; // 'cash' | 'due'
+  paidAmount?: number; // paid at time of sale (totalAmount for cash, 0..totalAmount for due)
+  dueAmount?: number; // remaining due at time of sale (0 for cash, totalAmount - paidAmount for due)
+  paymentStatus?: SalePaymentStatus; // 'paid' | 'partial' | 'due'
   date: string; // YYYY-MM-DD local timezone
   note?: string;
   recordedAt: string; // ISO audit creation timestamp
@@ -121,6 +132,8 @@ export interface CustomerPayment {
   customerId: string;
   customerName: string;
   amount: number;
+  sourceSaleId?: string; // links initial upfront payment / cash sale payment to prevent double counting
+  paymentKind?: PaymentKind; // 'sale_cash' | 'sale_initial' | 'due_collection'
   date: string; // YYYY-MM-DD local timezone
   note?: string;
   recordedAt: string;
@@ -176,6 +189,11 @@ export interface LedgerEntry {
   amount: number;
   quantityLiters?: number;
   pricePerLiter?: number;
+  paymentMethod?: SalePaymentMethod;
+  paymentStatus?: SalePaymentStatus;
+  paidAmount?: number;
+  dueAmount?: number;
+  paymentKind?: PaymentKind;
   sale?: MilkSale;
   payment?: CustomerPayment;
 }

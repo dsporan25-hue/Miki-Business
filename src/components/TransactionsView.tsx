@@ -15,6 +15,8 @@ import {
   formatActivityTimestamp,
   formatCurrency,
   getLocalDateString,
+  getPaymentMethodLabel,
+  getPaymentStatusLabel,
 } from '../utils/accounting';
 import { ConfirmDialog } from './ConfirmDialog';
 
@@ -239,12 +241,33 @@ export const TransactionsView: React.FC<TransactionsViewProps> = ({
                   {item.kind === 'payment' && <Coins className="w-5 h-5" />}
                 </span>
                 <div className="min-w-0">
-                  <p className="text-sm font-bold text-[#10253F] dark:text-[#EAF2FC] truncate">
-                    {item.title}
-                  </p>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <p className="text-sm font-bold text-[#10253F] dark:text-[#EAF2FC] truncate">
+                      {item.title}
+                    </p>
+                    {item.kind === 'sale' && item.paymentMethod && (
+                      <span
+                        className={`text-[10px] font-bold px-2 py-0.5 rounded-full whitespace-nowrap ${
+                          item.paymentMethod === 'cash'
+                            ? 'bg-[#DCFCE7] dark:bg-[#133824] text-[#0E6E35] dark:text-[#6EE7A0]'
+                            : item.paymentStatus === 'partial'
+                            ? 'bg-[#FEF3C7] dark:bg-[#3A2B10] text-[#9A5300] dark:text-[#FCD34D]'
+                            : 'bg-[#FEE2E2] dark:bg-[#3A1919] text-[#B91C1C] dark:text-[#FCA5A5]'
+                        }`}
+                      >
+                        {getPaymentMethodLabel(item.paymentMethod)}
+                        {item.paymentStatus ? ` · ${getPaymentStatusLabel(item.paymentStatus)}` : ''}
+                      </span>
+                    )}
+                  </div>
                   <p className="text-xs text-[#5A7592] dark:text-[#8CA8C6] truncate mt-0.5">
                     {item.subtitle} · {formatActivityTimestamp(item.date, item.recordedAt, todayStr, settings.dateFormat)}
                   </p>
+                  {item.kind === 'sale' && item.paidAmount !== undefined && item.dueAmount !== undefined && (
+                    <p className="text-[11px] font-num text-[#4D6988] dark:text-[#98B4D4] mt-0.5">
+                      জমা: {formatCurrency(item.paidAmount, sym)} · বাকি: {formatCurrency(item.dueAmount, sym)}
+                    </p>
+                  )}
                 </div>
               </div>
 

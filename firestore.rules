@@ -160,6 +160,10 @@ service cloud.firestore {
           'quantityLiters',
           'pricePerLiter',
           'totalAmount',
+          'paymentMethod',
+          'paidAmount',
+          'dueAmount',
+          'paymentStatus',
           'date',
           'note',
           'recordedAt',
@@ -177,6 +181,10 @@ service cloud.firestore {
         && isValidFinitePositive(data.totalAmount, 100000000)
         && data.totalAmount >= (data.quantityLiters * data.pricePerLiter) - 0.5
         && data.totalAmount <= (data.quantityLiters * data.pricePerLiter) + 0.5
+        && (!('paymentMethod' in data) || data.paymentMethod in ['cash', 'due'])
+        && (!('paymentStatus' in data) || data.paymentStatus in ['paid', 'partial', 'due'])
+        && (!('paidAmount' in data) || (isValidFiniteNonNegative(data.paidAmount, 100000000) && data.paidAmount <= data.totalAmount + 0.5))
+        && (!('dueAmount' in data) || (isValidFiniteNonNegative(data.dueAmount, 100000000) && data.dueAmount <= data.totalAmount + 0.5))
         && isValidDateString(data.date)
         && isOptionalString(data, 'note', 300)
         && data.recordedAt is string && data.recordedAt.size() >= 1 && data.recordedAt.size() <= 40
@@ -204,6 +212,8 @@ service cloud.firestore {
           'customerId',
           'customerName',
           'amount',
+          'sourceSaleId',
+          'paymentKind',
           'date',
           'note',
           'recordedAt',
@@ -217,6 +227,8 @@ service cloud.firestore {
         && isValidId(data.customerId)
         && data.customerName is string && data.customerName.size() >= 1 && data.customerName.size() <= 120
         && isValidFinitePositive(data.amount, 100000000)
+        && (!('sourceSaleId' in data) || isValidId(data.sourceSaleId))
+        && (!('paymentKind' in data) || data.paymentKind in ['sale_cash', 'sale_initial', 'due_collection'])
         && isValidDateString(data.date)
         && isOptionalString(data, 'note', 300)
         && data.recordedAt is string && data.recordedAt.size() >= 1 && data.recordedAt.size() <= 40
@@ -406,6 +418,10 @@ service cloud.firestore {
             'quantityLiters',
             'pricePerLiter',
             'totalAmount',
+            'paymentMethod',
+            'paidAmount',
+            'dueAmount',
+            'paymentStatus',
             'date',
             'note',
             'clientUpdatedAtMs',
@@ -437,6 +453,8 @@ service cloud.firestore {
             'customerId',
             'customerName',
             'amount',
+            'sourceSaleId',
+            'paymentKind',
             'date',
             'note',
             'clientUpdatedAtMs',

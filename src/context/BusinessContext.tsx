@@ -25,10 +25,16 @@ import type {
   Expense,
   MilkSale,
   PendingSyncOp,
+  SalePaymentMethod,
   SyncStatus,
   UserProfile,
 } from '../types/models';
-import { calculateSaleTotal, createSafeId, roundMoney } from '../utils/accounting';
+import {
+  calculateSaleTotal,
+  createSafeId,
+  resolveSalePaymentBreakdown,
+  roundMoney,
+} from '../utils/accounting';
 
 const LOCAL_WORKSPACE_ID = 'local_offline_workspace';
 
@@ -76,6 +82,8 @@ interface BusinessContextValue {
     customerId: string;
     quantityLiters: number;
     pricePerLiter: number;
+    paymentMethod?: SalePaymentMethod;
+    amountReceivedNow?: number;
     date: string;
     note?: string;
   }) => MilkSale | null;
@@ -457,6 +465,15 @@ export const BusinessProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       const total = calculateSaleTotal(qty, price);
       if (qty <= 0 || price <= 0 || total <= 0) return null;
 
+      const method: SalePaymentMethod = input.paymentMethod === 'cash' ? 'cash' : 'due';
+      const receivedInput =
+        method === 'cash' ? total : Number(input.amountReceivedNow ?? 0);
+      const breakdown = resolveSalePaymentBreakdown(total, method, receivedInput);
+      if (!breakdown.valid) {
+        showToast(breakdown.error || 'সঠিক জমার পরিমাণ লিখুন', 'error');
+        return null;
+      }
+
       const now = Date.now();
       const id = input.id || createSafeId('sale');
       const existing = snapshotRef.current.milkSales.find((s) => s.id === id);
@@ -469,6 +486,10 @@ export const BusinessProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         quantityLiters: Math.round(qty * 1000) / 1000,
         pricePerLiter: roundMoney(price),
         totalAmount: total,
+        paymentMethod: breakdown.paymentMethod,
+        paidAmount: breakdown.paidAmount,
+        dueAmount: breakdown.dueAmount,
+        paymentStatus: breakdown.paymentStatus,
         date: input.date,
         note: (input.note || '').trim().slice(0, 300),
         recordedAt: existing?.recordedAt || new Date().toISOString(),
@@ -476,16 +497,64 @@ export const BusinessProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         pendingSync: Boolean(firebaseUser),
       };
 
-      commitSnapshot((prev) => ({
-        ...prev,
-        milkSales: existing
-          ? prev.milkSales.map((s) => (s.id === id ? record : s))
-          : [record, ...prev.milkSales],
-        pendingOps: enqueueOp(prev.pendingOps, 'milkSales', id, 'upsert', now),
-      }));
+      // Deterministic linked initial payment ID prevents duplicate cash entries on edits or syncs
+      const linkedPaymentId = `pay_init_${id}`;
+
+      commitSnapshot((prev) => {
+        let ops = enqueueOp(prev.pendingOps, 'milkSales', id, 'upsert', now);
+        let payments = prev.customerPayments;
+
+        // Find existing linked payment by deterministic ID or sourceSaleId
+        const existingLinked = payments.find(
+          (p) => p.id === linkedPaymentId || p.sourceSaleId === id,
+        );
+
+        if (breakdown.paidAmount > 0) {
+          const paymentRecord: CustomerPayment = {
+            id: existingLinked?.id || linkedPaymentId,
+            userId: uid,
+            customerId: customer.id,
+            customerName: customer.name,
+            amount: breakdown.paidAmount,
+            sourceSaleId: id,
+            paymentKind: breakdown.paymentMethod === 'cash' ? 'sale_cash' : 'sale_initial',
+            date: input.date,
+            note:
+              breakdown.paymentMethod === 'cash'
+                ? 'নগদ দুধ বিক্রি (সম্পূর্ণ পরিশোধ)'
+                : 'বিক্রির সময় জমা',
+            recordedAt: existingLinked?.recordedAt || record.recordedAt,
+            clientUpdatedAtMs: now,
+            pendingSync: Boolean(firebaseUser),
+          };
+          payments = existingLinked
+            ? payments.map((p) => (p.id === existingLinked.id ? paymentRecord : p))
+            : [paymentRecord, ...payments];
+          ops = enqueueOp(ops, 'customerPayments', paymentRecord.id, 'upsert', now);
+        } else if (existingLinked) {
+          // Switched to Due with 0 paid now — remove only the linked initial payment, never standalone due_collection
+          payments = payments.filter((p) => p.id !== existingLinked.id);
+          ops = enqueueOp(ops, 'customerPayments', existingLinked.id, 'delete', now);
+        }
+
+        return {
+          ...prev,
+          milkSales: existing
+            ? prev.milkSales.map((s) => (s.id === id ? record : s))
+            : [record, ...prev.milkSales],
+          customerPayments: payments,
+          pendingOps: ops,
+        };
+      });
 
       setSyncStatus((prev) => (firebaseUser && isOnline ? 'pending' : prev));
-      showToast(existing ? 'দুধ বিক্রির হিসাব আপডেট হয়েছে' : 'দুধ বিক্রি সংরক্ষণ করা হয়েছে');
+      showToast(
+        existing
+          ? 'দুধ বিক্রির হিসাব আপডেট হয়েছে'
+          : breakdown.paymentMethod === 'cash'
+          ? 'নগদ দুধ বিক্রি সংরক্ষণ করা হয়েছে'
+          : 'বাকিতে দুধ বিক্রি সংরক্ষণ করা হয়েছে',
+      );
       return record;
     },
     [commitSnapshot, firebaseUser, isOnline, showToast, workspaceId],
@@ -494,11 +563,23 @@ export const BusinessProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   const deleteMilkSale = useCallback(
     (saleId: string) => {
       const now = Date.now();
-      commitSnapshot((prev) => ({
-        ...prev,
-        milkSales: prev.milkSales.filter((s) => s.id !== saleId),
-        pendingOps: enqueueOp(prev.pendingOps, 'milkSales', saleId, 'delete', now),
-      }));
+      commitSnapshot((prev) => {
+        let ops = enqueueOp(prev.pendingOps, 'milkSales', saleId, 'delete', now);
+        // Remove any auto-linked initial/cash payment for this sale so no phantom cash remains
+        const linkedPayments = prev.customerPayments.filter(
+          (p) => p.sourceSaleId === saleId || p.id === `pay_init_${saleId}`,
+        );
+        for (const lp of linkedPayments) {
+          ops = enqueueOp(ops, 'customerPayments', lp.id, 'delete', now);
+        }
+        const linkedIds = new Set(linkedPayments.map((lp) => lp.id));
+        return {
+          ...prev,
+          milkSales: prev.milkSales.filter((s) => s.id !== saleId),
+          customerPayments: prev.customerPayments.filter((p) => !linkedIds.has(p.id)),
+          pendingOps: ops,
+        };
+      });
       showToast('বিক্রির রেকর্ড মুছে ফেলা হয়েছে', 'info');
     },
     [commitSnapshot, showToast],
@@ -523,6 +604,8 @@ export const BusinessProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         customerId: customer.id,
         customerName: customer.name,
         amount,
+        ...(existing?.sourceSaleId ? { sourceSaleId: existing.sourceSaleId } : {}),
+        paymentKind: existing?.paymentKind || 'due_collection',
         date: input.date,
         note: (input.note || '').trim().slice(0, 300),
         recordedAt: existing?.recordedAt || new Date().toISOString(),
@@ -539,7 +622,7 @@ export const BusinessProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       }));
 
       setSyncStatus((prev) => (firebaseUser && isOnline ? 'pending' : prev));
-      showToast(existing ? 'পেমেন্ট আপডেট হয়েছে' : 'পেমেন্ট গ্রহণ সংরক্ষণ করা হয়েছে');
+      showToast(existing ? 'পেমেন্ট আপডেট হয়েছে' : 'বাকি পেমেন্ট গ্রহণ সংরক্ষণ করা হয়েছে');
       return record;
     },
     [commitSnapshot, firebaseUser, isOnline, showToast, workspaceId],

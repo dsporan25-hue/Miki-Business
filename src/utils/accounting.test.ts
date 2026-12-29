@@ -194,3 +194,126 @@ test('buildUnifiedActivityList combines sales, payments, and expenses newest fir
   assert.equal(list[2].kind, 'expense');
   assert.equal(list[3].kind, 'sale');
 });
+
+import { resolveSalePaymentBreakdown } from './accounting';
+
+test('resolveSalePaymentBreakdown handles Cash, Due partial, Due zero, and rejects invalid overpayment', () => {
+  const cash = resolveSalePaymentBreakdown(400, 'cash', 0);
+  assert.equal(cash.valid, true);
+  assert.equal(cash.paidAmount, 400);
+  assert.equal(cash.dueAmount, 0);
+  assert.equal(cash.paymentStatus, 'paid');
+
+  const partial = resolveSalePaymentBreakdown(500, 'due', 200);
+  assert.equal(partial.valid, true);
+  assert.equal(partial.paidAmount, 200);
+  assert.equal(partial.dueAmount, 300);
+  assert.equal(partial.paymentStatus, 'partial');
+
+  const zeroDue = resolveSalePaymentBreakdown(500, 'due', 0);
+  assert.equal(zeroDue.valid, true);
+  assert.equal(zeroDue.paidAmount, 0);
+  assert.equal(zeroDue.dueAmount, 500);
+  assert.equal(zeroDue.paymentStatus, 'due');
+
+  const overpay = resolveSalePaymentBreakdown(500, 'due', 600);
+  assert.equal(overpay.valid, false);
+
+  const negative = resolveSalePaymentBreakdown(500, 'due', -10);
+  assert.equal(negative.valid, false);
+});
+
+test('Cash sale + Due partial sale + Later collection never double-count revenue or cash', () => {
+  const mixedSales: MilkSale[] = [
+    {
+      id: 's_cash',
+      userId: 'u1',
+      customerId: 'cust_rahim',
+      customerName: 'Rahim',
+      quantityLiters: 5,
+      pricePerLiter: 80,
+      totalAmount: 400,
+      paymentMethod: 'cash',
+      paidAmount: 400,
+      dueAmount: 0,
+      paymentStatus: 'paid',
+      date: '2026-12-29',
+      recordedAt: '2026-12-29T07:00:00.000Z',
+      clientUpdatedAtMs: 1,
+    },
+    {
+      id: 's_due',
+      userId: 'u1',
+      customerId: 'cust_rahim',
+      customerName: 'Rahim',
+      quantityLiters: 5,
+      pricePerLiter: 100,
+      totalAmount: 500,
+      paymentMethod: 'due',
+      paidAmount: 200,
+      dueAmount: 300,
+      paymentStatus: 'partial',
+      date: '2026-12-29',
+      recordedAt: '2026-12-29T08:00:00.000Z',
+      clientUpdatedAtMs: 2,
+    },
+  ];
+  const mixedPayments: CustomerPayment[] = [
+    {
+      id: 'pay_init_s_cash',
+      userId: 'u1',
+      customerId: 'cust_rahim',
+      customerName: 'Rahim',
+      amount: 400,
+      sourceSaleId: 's_cash',
+      paymentKind: 'sale_cash',
+      date: '2026-12-29',
+      recordedAt: '2026-12-29T07:00:00.000Z',
+      clientUpdatedAtMs: 1,
+    },
+    {
+      id: 'pay_init_s_due',
+      userId: 'u1',
+      customerId: 'cust_rahim',
+      customerName: 'Rahim',
+      amount: 200,
+      sourceSaleId: 's_due',
+      paymentKind: 'sale_initial',
+      date: '2026-12-29',
+      recordedAt: '2026-12-29T08:00:00.000Z',
+      clientUpdatedAtMs: 2,
+    },
+    {
+      id: 'pay_later_1',
+      userId: 'u1',
+      customerId: 'cust_rahim',
+      customerName: 'Rahim',
+      amount: 150,
+      paymentKind: 'due_collection',
+      date: '2026-12-30',
+      recordedAt: '2026-12-30T09:00:00.000Z',
+      clientUpdatedAtMs: 3,
+    },
+  ];
+
+  // Day 1: Revenue = 900, Cash Collected = 600 (400 cash + 200 initial), Due = 300
+  const day1 = calculatePeriodSummary(mixedSales, mixedPayments, [], '2026-12-29', '2026-12-29');
+  assert.equal(day1.totalSalesRevenue, 900);
+  assert.equal(day1.totalCashCollected, 600);
+
+  // Day 2: Later collection is NOT a new sale! Revenue = 0, Cash = 150, All-time Due = 150
+  const day2 = calculatePeriodSummary(mixedSales, mixedPayments, [], '2026-12-30', '2026-12-30');
+  assert.equal(day2.totalSalesRevenue, 0);
+  assert.equal(day2.totalCashCollected, 150);
+  assert.equal(day2.allTimeOutstandingDue, 150);
+
+  // Unified list deduplicates linked initial/cash payments while keeping standalone later collection
+  const activity = buildUnifiedActivityList(mixedSales, mixedPayments, []);
+  assert.equal(activity.length, 3);
+  assert.equal(activity[0].kind, 'payment');
+  assert.equal(activity[0].amount, 150);
+
+  // Customer ledger also shows 3 clean records (2 sales + 1 later collection)
+  const ledger = buildCustomerLedger('cust_rahim', mixedSales, mixedPayments);
+  assert.equal(ledger.length, 3);
+});

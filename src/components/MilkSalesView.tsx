@@ -20,6 +20,8 @@ import {
   formatDisplayDate,
   formatLiters,
   formatTimeFromISO,
+  getPaymentMethodLabel,
+  getPaymentStatusLabel,
 } from '../utils/accounting';
 import { ConfirmDialog } from './ConfirmDialog';
 
@@ -254,14 +256,37 @@ export const MilkSalesView: React.FC<MilkSalesViewProps> = ({
             <div className="divide-y divide-[#EDF2EF] dark:divide-[#1E3028]">
               {activeLedger.map((entry) => (
                 <div key={entry.id} className="py-3 flex items-center justify-between gap-3">
-                  <div className="min-w-0">
-                    <p className="text-sm font-semibold text-[#111A16] dark:text-[#ECF3F0]">
-                      {entry.title}
-                    </p>
-                    <p className="text-xs text-[#5A6D63] dark:text-[#8CA397] mt-0.5">
+                  <div className="min-w-0 space-y-1">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <p className="text-sm font-semibold text-[#111A16] dark:text-[#ECF3F0]">
+                        {entry.title}
+                      </p>
+                      {entry.kind === 'sale' && entry.paymentMethod && (
+                        <span
+                          className={`text-[10px] font-bold px-2 py-0.5 rounded-full whitespace-nowrap ${
+                            entry.paymentMethod === 'cash'
+                              ? 'bg-[#DCFCE7] dark:bg-[#133824] text-[#0E6E35] dark:text-[#6EE7A0]'
+                              : entry.paymentStatus === 'partial'
+                              ? 'bg-[#FEF3C7] dark:bg-[#3A2B10] text-[#9A5300] dark:text-[#FCD34D]'
+                              : 'bg-[#FEE2E2] dark:bg-[#3A1919] text-[#B91C1C] dark:text-[#FCA5A5]'
+                          }`}
+                        >
+                          {getPaymentMethodLabel(entry.paymentMethod)}
+                          {entry.paymentStatus ? ` · ${getPaymentStatusLabel(entry.paymentStatus)}` : ''}
+                        </span>
+                      )}
+                    </div>
+                    <p className="text-xs text-[#5A6D63] dark:text-[#8CA397]">
                       {entry.subtitle} · {formatDisplayDate(entry.date, settings.dateFormat)}
                       {entry.recordedAt ? ` · ${formatTimeFromISO(entry.recordedAt)}` : ''}
                     </p>
+                    {entry.kind === 'sale' && entry.paidAmount !== undefined && entry.dueAmount !== undefined && (
+                      <p className="text-[11px] font-num text-[#3F564A] dark:text-[#9BB4A7]">
+                        জমা: <strong className="text-[#0E7A38] dark:text-[#5BE093]">{formatCurrency(entry.paidAmount, sym)}</strong>
+                        {' · '}
+                        বাকি: <strong className={entry.dueAmount > 0 ? 'text-[#C05600] dark:text-[#FBBF24]' : 'text-[#0E7A38] dark:text-[#5BE093]'}>{formatCurrency(entry.dueAmount, sym)}</strong>
+                      </p>
+                    )}
                   </div>
 
                   <div className="flex items-center gap-2 shrink-0">
