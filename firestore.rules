@@ -1,0 +1,512 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny catch-all safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // ---------- Global Hardened Helpers ----------
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedOwner(userId) {
+      return isSignedIn()
+        && request.auth.uid == userId
+        && request.auth.token.email_verified == true;
+    }
+
+    function isOwnerRead(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string
+        && id.size() >= 1
+        && id.size() <= 128
+        && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidDateString(d) {
+      return d is string
+        && d.size() == 10
+        && d.matches('^\\d{4}-\\d{2}-\\d{2}$');
+    }
+
+    function isOptionalString(data, field, maxLen) {
+      return !(field in data)
+        || (data[field] is string && data[field].size() <= maxLen);
+    }
+
+    function isValidFinitePositive(val, maxVal) {
+      return (val is int || val is float)
+        && val > 0
+        && val <= maxVal;
+    }
+
+    function isValidFiniteNonNegative(val, maxVal) {
+      return (val is int || val is float)
+        && val >= 0
+        && val <= maxVal;
+    }
+
+    function isValidCategoryList(arr) {
+      return arr is list
+        && arr.size() <= 30
+        && (arr.size() == 0 || (arr[0] is string && arr[0].size() >= 1 && arr[0].size() <= 60));
+    }
+
+    // ---------- Entity Validation Blueprints ----------
+    function isValidUserProfile(data, userId) {
+      return data.keys().hasAll(['uid', 'email', 'displayName', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'email', 'displayName', 'photoURL', 'createdAt', 'updatedAt'])
+        && data.uid == userId
+        && isValidId(data.uid)
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 254
+        && data.displayName is string && data.displayName.size() <= 120
+        && isOptionalString(data, 'photoURL', 500)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidAppSettings(data, userId) {
+      return data.keys().hasAll([
+          'userId',
+          'businessName',
+          'defaultMilkPrice',
+          'dailyRevenueTarget',
+          'dailyLitersTarget',
+          'currencySymbol',
+          'dateFormat',
+          'theme',
+          'customExpenseCategories',
+          'clientUpdatedAtMs',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'userId',
+          'businessName',
+          'ownerName',
+          'defaultMilkPrice',
+          'dailyRevenueTarget',
+          'dailyLitersTarget',
+          'currencySymbol',
+          'dateFormat',
+          'theme',
+          'customExpenseCategories',
+          'clientUpdatedAtMs',
+          'updatedAt'
+        ])
+        && data.userId == userId
+        && data.businessName is string && data.businessName.size() >= 1 && data.businessName.size() <= 120
+        && isOptionalString(data, 'ownerName', 120)
+        && isValidFinitePositive(data.defaultMilkPrice, 10000)
+        && isValidFiniteNonNegative(data.dailyRevenueTarget, 10000000)
+        && isValidFiniteNonNegative(data.dailyLitersTarget, 100000)
+        && data.currencySymbol is string && data.currencySymbol.size() >= 1 && data.currencySymbol.size() <= 8
+        && data.dateFormat in ['DD/MM/YYYY', 'YYYY-MM-DD', 'DD MMM YYYY']
+        && data.theme in ['light', 'dark']
+        && isValidCategoryList(data.customExpenseCategories)
+        && isValidFiniteNonNegative(data.clientUpdatedAtMs, 9999999999999)
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidCustomer(data, userId, docId) {
+      return data.keys().hasAll(['id', 'userId', 'name', 'recordedAt', 'clientUpdatedAtMs', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'userId', 'name', 'phone', 'address', 'notes', 'recordedAt', 'clientUpdatedAtMs', 'createdAt', 'updatedAt'])
+        && data.id == docId
+        && isValidId(data.id)
+        && data.userId == userId
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 120
+        && isOptionalString(data, 'phone', 40)
+        && isOptionalString(data, 'address', 240)
+        && isOptionalString(data, 'notes', 500)
+        && data.recordedAt is string && data.recordedAt.size() >= 1 && data.recordedAt.size() <= 40
+        && isValidFiniteNonNegative(data.clientUpdatedAtMs, 9999999999999)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidMilkSale(data, userId, docId) {
+      return data.keys().hasAll([
+          'id',
+          'userId',
+          'customerId',
+          'customerName',
+          'quantityLiters',
+          'pricePerLiter',
+          'totalAmount',
+          'date',
+          'recordedAt',
+          'clientUpdatedAtMs',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id',
+          'userId',
+          'customerId',
+          'customerName',
+          'quantityLiters',
+          'pricePerLiter',
+          'totalAmount',
+          'date',
+          'note',
+          'recordedAt',
+          'clientUpdatedAtMs',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.id == docId
+        && isValidId(data.id)
+        && data.userId == userId
+        && isValidId(data.customerId)
+        && data.customerName is string && data.customerName.size() >= 1 && data.customerName.size() <= 120
+        && isValidFinitePositive(data.quantityLiters, 10000)
+        && isValidFinitePositive(data.pricePerLiter, 10000)
+        && isValidFinitePositive(data.totalAmount, 100000000)
+        && data.totalAmount >= (data.quantityLiters * data.pricePerLiter) - 0.5
+        && data.totalAmount <= (data.quantityLiters * data.pricePerLiter) + 0.5
+        && isValidDateString(data.date)
+        && isOptionalString(data, 'note', 300)
+        && data.recordedAt is string && data.recordedAt.size() >= 1 && data.recordedAt.size() <= 40
+        && isValidFiniteNonNegative(data.clientUpdatedAtMs, 9999999999999)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidCustomerPayment(data, userId, docId) {
+      return data.keys().hasAll([
+          'id',
+          'userId',
+          'customerId',
+          'customerName',
+          'amount',
+          'date',
+          'recordedAt',
+          'clientUpdatedAtMs',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id',
+          'userId',
+          'customerId',
+          'customerName',
+          'amount',
+          'date',
+          'note',
+          'recordedAt',
+          'clientUpdatedAtMs',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.id == docId
+        && isValidId(data.id)
+        && data.userId == userId
+        && isValidId(data.customerId)
+        && data.customerName is string && data.customerName.size() >= 1 && data.customerName.size() <= 120
+        && isValidFinitePositive(data.amount, 100000000)
+        && isValidDateString(data.date)
+        && isOptionalString(data, 'note', 300)
+        && data.recordedAt is string && data.recordedAt.size() >= 1 && data.recordedAt.size() <= 40
+        && isValidFiniteNonNegative(data.clientUpdatedAtMs, 9999999999999)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidExpense(data, userId, docId) {
+      return data.keys().hasAll([
+          'id',
+          'userId',
+          'productName',
+          'category',
+          'quantity',
+          'unit',
+          'unitPrice',
+          'isDirectTotal',
+          'totalAmount',
+          'date',
+          'recordedAt',
+          'clientUpdatedAtMs',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id',
+          'userId',
+          'productName',
+          'category',
+          'quantity',
+          'unit',
+          'unitPrice',
+          'isDirectTotal',
+          'totalAmount',
+          'date',
+          'description',
+          'recordedAt',
+          'clientUpdatedAtMs',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.id == docId
+        && isValidId(data.id)
+        && data.userId == userId
+        && data.productName is string && data.productName.size() >= 1 && data.productName.size() <= 140
+        && data.category is string && data.category.size() >= 1 && data.category.size() <= 60
+        && isValidFinitePositive(data.quantity, 100000)
+        && data.unit is string && data.unit.size() >= 1 && data.unit.size() <= 30
+        && isValidFiniteNonNegative(data.unitPrice, 10000000)
+        && data.isDirectTotal is bool
+        && isValidFinitePositive(data.totalAmount, 100000000)
+        && isValidDateString(data.date)
+        && isOptionalString(data, 'description', 400)
+        && data.recordedAt is string && data.recordedAt.size() >= 1 && data.recordedAt.size() <= 40
+        && isValidFiniteNonNegative(data.clientUpdatedAtMs, 9999999999999)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidDailyTarget(data, userId, docId) {
+      return data.keys().hasAll([
+          'id',
+          'userId',
+          'date',
+          'revenueTarget',
+          'litersTarget',
+          'clientUpdatedAtMs',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id',
+          'userId',
+          'date',
+          'revenueTarget',
+          'litersTarget',
+          'clientUpdatedAtMs',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.id == docId
+        && isValidId(data.id)
+        && data.userId == userId
+        && isValidDateString(data.date)
+        && isValidFiniteNonNegative(data.revenueTarget, 10000000)
+        && isValidFiniteNonNegative(data.litersTarget, 100000)
+        && isValidFiniteNonNegative(data.clientUpdatedAtMs, 9999999999999)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // ---------- Private User Profile (PII Isolated to Owner Only) ----------
+    match /users/{userId} {
+      allow get: if isValidId(userId) && isOwnerRead(userId);
+      allow list: if false;
+      allow create: if isValidId(userId)
+        && isVerifiedOwner(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(userId)
+        && isVerifiedOwner(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['email', 'displayName', 'photoURL', 'updatedAt']);
+      allow delete: if false;
+
+      // ---------- Owner App Settings ----------
+      match /config/{configId} {
+        allow get: if isValidId(userId) && configId == 'settings' && isOwnerRead(userId);
+        allow list: if false;
+        allow create: if isValidId(userId)
+          && configId == 'settings'
+          && isVerifiedOwner(userId)
+          && isValidAppSettings(incoming(), userId)
+          && incoming().updatedAt == request.time;
+        allow update: if isValidId(userId)
+          && configId == 'settings'
+          && isVerifiedOwner(userId)
+          && isValidAppSettings(incoming(), userId)
+          && incoming().userId == existing().userId
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'businessName',
+            'ownerName',
+            'defaultMilkPrice',
+            'dailyRevenueTarget',
+            'dailyLitersTarget',
+            'currencySymbol',
+            'dateFormat',
+            'theme',
+            'customExpenseCategories',
+            'clientUpdatedAtMs',
+            'updatedAt'
+          ]);
+        allow delete: if false;
+      }
+
+      // ---------- Customers Subcollection ----------
+      match /customers/{customerId} {
+        allow get: if isValidId(userId) && isValidId(customerId) && isOwnerRead(userId);
+        allow list: if isOwnerRead(userId) && resource.data.userId == request.auth.uid;
+        allow create: if isValidId(userId)
+          && isValidId(customerId)
+          && isVerifiedOwner(userId)
+          && isValidCustomer(incoming(), userId, customerId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+        allow update: if isValidId(userId)
+          && isValidId(customerId)
+          && isVerifiedOwner(userId)
+          && isValidCustomer(incoming(), userId, customerId)
+          && incoming().id == existing().id
+          && incoming().userId == existing().userId
+          && incoming().recordedAt == existing().recordedAt
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'phone', 'address', 'notes', 'clientUpdatedAtMs', 'updatedAt']);
+        allow delete: if isValidId(userId) && isValidId(customerId) && isVerifiedOwner(userId);
+      }
+
+      // ---------- Milk Sales Subcollection ----------
+      match /milkSales/{saleId} {
+        allow get: if isValidId(userId) && isValidId(saleId) && isOwnerRead(userId);
+        allow list: if isOwnerRead(userId) && resource.data.userId == request.auth.uid;
+        allow create: if isValidId(userId)
+          && isValidId(saleId)
+          && isVerifiedOwner(userId)
+          && isValidMilkSale(incoming(), userId, saleId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+        allow update: if isValidId(userId)
+          && isValidId(saleId)
+          && isVerifiedOwner(userId)
+          && isValidMilkSale(incoming(), userId, saleId)
+          && incoming().id == existing().id
+          && incoming().userId == existing().userId
+          && incoming().recordedAt == existing().recordedAt
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'customerId',
+            'customerName',
+            'quantityLiters',
+            'pricePerLiter',
+            'totalAmount',
+            'date',
+            'note',
+            'clientUpdatedAtMs',
+            'updatedAt'
+          ]);
+        allow delete: if isValidId(userId) && isValidId(saleId) && isVerifiedOwner(userId);
+      }
+
+      // ---------- Customer Payments Subcollection ----------
+      match /customerPayments/{paymentId} {
+        allow get: if isValidId(userId) && isValidId(paymentId) && isOwnerRead(userId);
+        allow list: if isOwnerRead(userId) && resource.data.userId == request.auth.uid;
+        allow create: if isValidId(userId)
+          && isValidId(paymentId)
+          && isVerifiedOwner(userId)
+          && isValidCustomerPayment(incoming(), userId, paymentId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+        allow update: if isValidId(userId)
+          && isValidId(paymentId)
+          && isVerifiedOwner(userId)
+          && isValidCustomerPayment(incoming(), userId, paymentId)
+          && incoming().id == existing().id
+          && incoming().userId == existing().userId
+          && incoming().recordedAt == existing().recordedAt
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'customerId',
+            'customerName',
+            'amount',
+            'date',
+            'note',
+            'clientUpdatedAtMs',
+            'updatedAt'
+          ]);
+        allow delete: if isValidId(userId) && isValidId(paymentId) && isVerifiedOwner(userId);
+      }
+
+      // ---------- Market Expenses Subcollection ----------
+      match /expenses/{expenseId} {
+        allow get: if isValidId(userId) && isValidId(expenseId) && isOwnerRead(userId);
+        allow list: if isOwnerRead(userId) && resource.data.userId == request.auth.uid;
+        allow create: if isValidId(userId)
+          && isValidId(expenseId)
+          && isVerifiedOwner(userId)
+          && isValidExpense(incoming(), userId, expenseId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+        allow update: if isValidId(userId)
+          && isValidId(expenseId)
+          && isVerifiedOwner(userId)
+          && isValidExpense(incoming(), userId, expenseId)
+          && incoming().id == existing().id
+          && incoming().userId == existing().userId
+          && incoming().recordedAt == existing().recordedAt
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'productName',
+            'category',
+            'quantity',
+            'unit',
+            'unitPrice',
+            'isDirectTotal',
+            'totalAmount',
+            'date',
+            'description',
+            'clientUpdatedAtMs',
+            'updatedAt'
+          ]);
+        allow delete: if isValidId(userId) && isValidId(expenseId) && isVerifiedOwner(userId);
+      }
+
+      // ---------- Daily Targets Subcollection ----------
+      match /dailyTargets/{targetId} {
+        allow get: if isValidId(userId) && isValidId(targetId) && isOwnerRead(userId);
+        allow list: if isOwnerRead(userId) && resource.data.userId == request.auth.uid;
+        allow create: if isValidId(userId)
+          && isValidId(targetId)
+          && isVerifiedOwner(userId)
+          && isValidDailyTarget(incoming(), userId, targetId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+        allow update: if isValidId(userId)
+          && isValidId(targetId)
+          && isVerifiedOwner(userId)
+          && isValidDailyTarget(incoming(), userId, targetId)
+          && incoming().id == existing().id
+          && incoming().userId == existing().userId
+          && incoming().date == existing().date
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'revenueTarget',
+            'litersTarget',
+            'clientUpdatedAtMs',
+            'updatedAt'
+          ]);
+        allow delete: if isValidId(userId) && isValidId(targetId) && isVerifiedOwner(userId);
+      }
+    }
+  }
+}

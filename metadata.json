@@ -1,0 +1,6 @@
+{
+  "name": "Milk Business হিসাব",
+  "description": "Personal dairy business accounting app in Bengali for milk sales, customer dues, payments, expenses, daily targets, and reports with offline-first Firebase sync.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
