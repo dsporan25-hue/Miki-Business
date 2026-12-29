@@ -41,8 +41,27 @@ jobs:
           distribution: 'temurin'
           java-version: '21'
 
-      - name: Setup Android SDK
-        uses: android-actions/setup-android@v3
+      - name: Setup Android SDK (without deprecated 'tools' package)
+        uses: android-actions/setup-android@v4
+        with:
+          packages: 'cmdline-tools;latest platform-tools platforms;android-35 build-tools;35.0.0'
+
+      - name: Verify Android SDK & accept licenses
+        run: |
+          SDK_DIR="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/usr/local/lib/android/sdk}}"
+          echo "ANDROID_HOME=${SDK_DIR}" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=${SDK_DIR}" >> "$GITHUB_ENV"
+          SDKMANAGER="$(command -v sdkmanager || true)"
+          if [ -z "$SDKMANAGER" ] && [ -x "${SDK_DIR}/cmdline-tools/latest/bin/sdkmanager" ]; then
+            SDKMANAGER="${SDK_DIR}/cmdline-tools/latest/bin/sdkmanager"
+          fi
+          if [ -n "$SDKMANAGER" ]; then
+            yes | "$SDKMANAGER" --licenses > /dev/null 2>&1 || true
+            echo "Using sdkmanager: $SDKMANAGER"
+            "$SDKMANAGER" --list_installed | grep -E "platform-tools|platforms;android-35|build-tools;35|cmdline-tools" || true
+          else
+            echo "Notice: sdkmanager not found on PATH; Gradle will use preinstalled SDK at ${SDK_DIR}."
+          fi
 
       - name: Install dependencies (safe with or without package-lock.json)
         run: |
@@ -53,7 +72,7 @@ jobs:
           fi
 
       - name: Validate Firestore security rules
-        run: npx eslint --config eslint.config.mjs firestore.rules
+        run: npx --yes eslint@9 --config eslint.config.mjs firestore.rules
 
       - name: Run unit tests (accounting & semver)
         run: npm test
@@ -67,13 +86,29 @@ jobs:
           npm run lint
           npm run build
 
-      - name: Install Capacitor CLI and Android platform
+      - name: Install Capacitor 7 and sync Android project
         run: |
-          npm install --no-save @capacitor/core @capacitor/cli @capacitor/android
+          npm install --no-save @capacitor/core@7 @capacitor/cli@7 @capacitor/android@7
           if [ ! -d "android" ]; then
             npx cap add android
           fi
           npx cap sync android
+
+      - name: Ensure Android SDK matches Gradle compileSdkVersion & write local.properties
+        run: |
+          SDK_DIR="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/usr/local/lib/android/sdk}}"
+          echo "sdk.dir=${SDK_DIR}" > android/local.properties
+          if [ -f "android/variables.gradle" ]; then
+            COMPILE_SDK="$(grep -E "compileSdkVersion[[:space:]]*=" android/variables.gradle | head -n1 | grep -oE "[0-9]+" || echo "35")"
+            echo "Detected compileSdkVersion=${COMPILE_SDK}"
+            if [ -n "$COMPILE_SDK" ] && [ -d "${SDK_DIR}" ] && [ ! -d "${SDK_DIR}/platforms/android-${COMPILE_SDK}" ]; then
+              SDKMANAGER="$(command -v sdkmanager || echo "${SDK_DIR}/cmdline-tools/latest/bin/sdkmanager")"
+              if [ -x "$SDKMANAGER" ]; then
+                yes | "$SDKMANAGER" --licenses > /dev/null 2>&1 || true
+                "$SDKMANAGER" "platforms;android-${COMPILE_SDK}" "build-tools;${COMPILE_SDK}.0.0" || true
+              fi
+            fi
+          fi
 
       - name: Patch Android versionName & versionCode dynamically
         env:
@@ -105,7 +140,7 @@ jobs:
         run: |
           cd android
           chmod +x gradlew
-          ./gradlew assembleDebug
+          ./gradlew assembleDebug --no-daemon --stacktrace
           cp app/build/outputs/apk/debug/app-debug.apk "../milk-business-hisab-v${VERSION_NAME}-debug.apk"
           echo "DEBUG_APK_PATH=milk-business-hisab-v${VERSION_NAME}-debug.apk" >> "$GITHUB_ENV"
 
@@ -120,7 +155,7 @@ jobs:
           cd android
           if [ -n "$KEYSTORE_BASE64" ] && [ -n "$KEYSTORE_PASSWORD" ] && [ -n "$KEY_ALIAS" ] && [ -n "$KEY_PASSWORD" ]; then
             echo "$KEYSTORE_BASE64" | base64 -d > app/release.keystore
-            ./gradlew assembleRelease bundleRelease \
+            ./gradlew assembleRelease bundleRelease --no-daemon --stacktrace \
               -Pandroid.injected.signing.store.file="$(pwd)/app/release.keystore" \
               -Pandroid.injected.signing.store.password="$KEYSTORE_PASSWORD" \
               -Pandroid.injected.signing.key.alias="$KEY_ALIAS" \
@@ -131,7 +166,7 @@ jobs:
             echo "AAB_PATH=milk-business-hisab-v${VERSION_NAME}.aab" >> "$GITHUB_ENV"
             echo "HAS_RELEASE=true" >> "$GITHUB_ENV"
           else
-            ./gradlew bundleDebug
+            ./gradlew bundleDebug --no-daemon --stacktrace
             cp app/build/outputs/bundle/debug/app-debug.aab "../milk-business-hisab-v${VERSION_NAME}-debug.aab"
             echo "AAB_PATH=milk-business-hisab-v${VERSION_NAME}-debug.aab" >> "$GITHUB_ENV"
             echo "HAS_RELEASE=false" >> "$GITHUB_ENV"
