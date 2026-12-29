@@ -4,6 +4,8 @@ on:
   push:
     branches: [main]
     tags: ['v*']
+    paths-ignore:
+      - 'releases/apk/**'
   workflow_dispatch:
 
 permissions:
@@ -279,21 +281,58 @@ jobs:
           if-no-files-found: error
           retention-days: 30
 
+      - name: Stage Milk-Business-Hisab.apk in releases/apk/ and push to GitHub
+        if: github.ref == 'refs/heads/main'
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p releases/apk
+          if [ "${HAS_RELEASE}" = "true" ] && [ -n "${RELEASE_APK_PATH:-}" ] && [ -f "${RELEASE_APK_PATH}" ]; then
+            SOURCE_APK="${RELEASE_APK_PATH}"
+            APK_KIND="Signed Release APK"
+          else
+            SOURCE_APK="${DEBUG_APK_PATH}"
+            APK_KIND="Debug APK (signing secrets not set)"
+          fi
+          cp -f "${SOURCE_APK}" "releases/apk/Milk-Business-Hisab.apk"
+          echo "REPO_APK_PATH=releases/apk/Milk-Business-Hisab.apk" >> "$GITHUB_ENV"
+          echo "REPO_APK_KIND=${APK_KIND}" >> "$GITHUB_ENV"
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -f releases/apk/Milk-Business-Hisab.apk
+          if git diff --staged --quiet; then
+            echo "No change in releases/apk/Milk-Business-Hisab.apk — skipping commit."
+          else
+            git commit -m "chore(apk): update releases/apk/Milk-Business-Hisab.apk v${{ steps.version.outputs.version_name }} (build ${{ steps.version.outputs.build_number }}) [skip ci]"
+            git pull --rebase origin main
+            git push origin HEAD:main
+            echo "Uploaded releases/apk/Milk-Business-Hisab.apk (${APK_KIND}) to ${{ github.repository }}"
+          fi
+
       - name: Write build summary
         shell: bash
         run: |
           set -euo pipefail
+          REPO_URL="https://github.com/${{ github.repository }}"
+          APK_BLOB_URL="${REPO_URL}/blob/main/releases/apk/Milk-Business-Hisab.apk"
+          APK_RAW_URL="${REPO_URL}/raw/main/releases/apk/Milk-Business-Hisab.apk"
           {
             echo "## Milk Business হিসাব — Android Build Summary"
             echo ""
             echo "| Item | Value |"
             echo "| --- | --- |"
             echo "| App Name | Milk Business হিসাব |"
+            echo "| Developer | Poran Studio |"
             echo "| Package ID | \`com.poranstudio.milkbusinesshisab\` |"
             echo "| Version Name | \`${{ steps.version.outputs.version_name }}\` |"
             echo "| Build Number (\`versionCode\`) | \`${{ steps.version.outputs.build_number }}\` |"
             echo "| Signed Release Built | \`${HAS_RELEASE}\` |"
             echo "| Native \`google-services.json\` | \`${HAS_FIREBASE_CONFIG}\` |"
+            echo "| Repository | [${{ github.repository }}](${REPO_URL}) |"
+            echo "| APK in Repo (\`releases/apk/Milk-Business-Hisab.apk\`) | ${REPO_APK_KIND:-Not pushed (tag run)} |"
+            echo "| APK Download Link | [Download Milk-Business-Hisab.apk](${APK_RAW_URL}) |"
+            echo "| APK Page Link | [View in Repository](${APK_BLOB_URL}) |"
             echo "| Debug APK Artifact | \`milk-business-hisab-debug-apk-v${{ steps.version.outputs.version_name }}-b${{ steps.version.outputs.build_number }}\` |"
             if [ "${HAS_RELEASE}" = "true" ]; then
               echo "| Release APK Artifact | \`milk-business-hisab-release-apk-v${{ steps.version.outputs.version_name }}-b${{ steps.version.outputs.build_number }}\` |"

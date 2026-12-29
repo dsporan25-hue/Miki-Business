@@ -8,6 +8,7 @@ coverage/
 !.env.example
 dev-dist/
 *.apk
+!releases/apk/Milk-Business-Hisab.apk
 *.aab
 *.jks
 *.keystore
