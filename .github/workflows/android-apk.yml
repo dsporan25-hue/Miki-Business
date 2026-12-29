@@ -19,6 +19,8 @@ env:
   APP_NAME: 'Milk Business হিসাব'
   APP_ID: 'com.poranstudio.milkbusinesshisab'
   APK_REPO_PATH: 'releases/apk/Milk-Business-Hisab.apk'
+  ANDROID_COMPILE_SDK: '35'
+  ANDROID_BUILD_TOOLS: '35.0.0'
 
 jobs:
   build-apk:
@@ -47,27 +49,111 @@ jobs:
           echo "code=${GITHUB_RUN_NUMBER}" >> "$GITHUB_OUTPUT"
           echo "Version: ${VERSION} (Build ${GITHUB_RUN_NUMBER})"
 
-      - name: 3. Setup Node 22 & Java 21
+      - name: 3. Setup Node 22
         uses: actions/setup-node@v4
         with:
           node-version: '22'
 
-      - uses: actions/setup-java@v4
+      - name: 4. Setup Java 21 (Temurin)
+        uses: actions/setup-java@v4
         with:
           distribution: 'temurin'
           java-version: '21'
 
-      # Uses v4 without deprecated 'tools' or redundant 'cmdline-tools;latest'.
-      - name: 4. Setup Android SDK 35
-        uses: android-actions/setup-android@v4
-        with:
-          accept-android-sdk-licenses: true
-          packages: |
-            platform-tools
-            platforms;android-35
-            build-tools;35.0.0
+      # Avoids android-actions/setup-android multiline `packages:` parsing bug
+      # that passed all packages joined by newlines as one invalid package name.
+      - name: 5. Setup Android SDK 35 (separate sdkmanager arguments)
+        shell: bash
+        run: |
+          set -euo pipefail
+          LOG_FILE="/tmp/android-sdk-install.log"
+          : > "${LOG_FILE}"
 
-      - name: 5. Test & build web app
+          SDK_DIR="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/usr/local/lib/android/sdk}}"
+          if [ ! -d "${SDK_DIR}" ]; then
+            echo "::error::Android SDK directory not found at ${SDK_DIR}" | tee -a "${LOG_FILE}"
+            exit 1
+          fi
+
+          SDKMANAGER=""
+          if [ -x "${SDK_DIR}/cmdline-tools/latest/bin/sdkmanager" ]; then
+            SDKMANAGER="${SDK_DIR}/cmdline-tools/latest/bin/sdkmanager"
+          else
+            LATEST_CMDTOOLS="$(find "${SDK_DIR}/cmdline-tools" -maxdepth 2 -type f -name sdkmanager 2>/dev/null | sort -V | tail -n1 || true)"
+            if [ -n "${LATEST_CMDTOOLS}" ] && [ -x "${LATEST_CMDTOOLS}" ]; then
+              SDKMANAGER="${LATEST_CMDTOOLS}"
+            elif command -v sdkmanager >/dev/null 2>&1; then
+              SDKMANAGER="$(command -v sdkmanager)"
+            fi
+          fi
+
+          if [ -z "${SDKMANAGER}" ]; then
+            echo "sdkmanager not found on runner; downloading official commandlinetools-linux..." | tee -a "${LOG_FILE}"
+            CMDTOOLS_URL="https://dl.google.com/android/repository/commandlinetools-linux-11076708_latest.zip"
+            TMP_ZIP="/tmp/cmdline-tools.zip"
+            TMP_EXTRACT="/tmp/cmdline-tools-extract"
+            rm -rf "${TMP_ZIP}" "${TMP_EXTRACT}"
+            curl -fsSL "${CMDTOOLS_URL}" -o "${TMP_ZIP}"
+            mkdir -p "${TMP_EXTRACT}" "${SDK_DIR}/cmdline-tools"
+            unzip -q "${TMP_ZIP}" -d "${TMP_EXTRACT}"
+            rm -rf "${SDK_DIR}/cmdline-tools/latest"
+            mv "${TMP_EXTRACT}/cmdline-tools" "${SDK_DIR}/cmdline-tools/latest"
+            rm -rf "${TMP_ZIP}" "${TMP_EXTRACT}"
+            SDKMANAGER="${SDK_DIR}/cmdline-tools/latest/bin/sdkmanager"
+          fi
+
+          CMDTOOLS_BIN="$(dirname "${SDKMANAGER}")"
+          echo "ANDROID_HOME=${SDK_DIR}" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=${SDK_DIR}" >> "$GITHUB_ENV"
+          echo "${CMDTOOLS_BIN}" >> "$GITHUB_PATH"
+          echo "${SDK_DIR}/platform-tools" >> "$GITHUB_PATH"
+
+          echo "Using SDK_DIR=${SDK_DIR}" | tee -a "${LOG_FILE}"
+          echo "Using SDKMANAGER=${SDKMANAGER}" | tee -a "${LOG_FILE}"
+          "${SDKMANAGER}" --sdk_root="${SDK_DIR}" --version 2>&1 | tee -a "${LOG_FILE}"
+
+          echo "Accepting Android SDK licenses..." | tee -a "${LOG_FILE}"
+          set +o pipefail
+          yes | "${SDKMANAGER}" --sdk_root="${SDK_DIR}" --licenses >> "${LOG_FILE}" 2>&1
+          LIC_RC="${PIPESTATUS[1]}"
+          set -o pipefail
+          if [ "${LIC_RC}" -ne 0 ]; then
+            echo "::error::Failed to accept Android SDK licenses (exit code ${LIC_RC}). See log:"
+            cat "${LOG_FILE}"
+            exit "${LIC_RC}"
+          fi
+
+          # Install each package individually as a separate quoted argument.
+          SDK_PACKAGES=(
+            "platform-tools"
+            "platforms;android-${ANDROID_COMPILE_SDK}"
+            "build-tools;${ANDROID_BUILD_TOOLS}"
+          )
+          for PKG in "${SDK_PACKAGES[@]}"; do
+            echo "Installing SDK package: ${PKG}" | tee -a "${LOG_FILE}"
+            if ! "${SDKMANAGER}" --sdk_root="${SDK_DIR}" "${PKG}" 2>&1 | tee -a "${LOG_FILE}"; then
+              echo "::error::sdkmanager failed installing '${PKG}'"
+              cat "${LOG_FILE}"
+              exit 1
+            fi
+          done
+
+          # Verify installed directories and critical binaries/jars exist.
+          test -x "${SDK_DIR}/platform-tools/adb"
+          test -f "${SDK_DIR}/platforms/android-${ANDROID_COMPILE_SDK}/android.jar"
+          test -x "${SDK_DIR}/build-tools/${ANDROID_BUILD_TOOLS}/aapt2"
+          echo "Android SDK verification PASSED." | tee -a "${LOG_FILE}"
+
+      - name: Upload SDK install log on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-sdk-install-log
+          path: /tmp/android-sdk-install.log
+          if-no-files-found: ignore
+          retention-days: 7
+
+      - name: 6. Test & build web app
         env:
           VITE_APP_VERSION: ${{ steps.ver.outputs.name }}
           VITE_APP_BUILD_NUMBER: ${{ steps.ver.outputs.code }}
@@ -86,7 +172,7 @@ jobs:
           npm run build
           test -f dist/index.html
 
-      - name: 6. Prepare Capacitor Android project
+      - name: 7. Prepare Capacitor Android project
         env:
           VERSION: ${{ steps.ver.outputs.name }}
           BUILD: ${{ steps.ver.outputs.code }}
@@ -95,24 +181,30 @@ jobs:
         run: |
           set -euo pipefail
           SDK_DIR="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/usr/local/lib/android/sdk}}"
-          test -d "${SDK_DIR}/platforms/android-35"
-          test -d "${SDK_DIR}/build-tools/35.0.0"
+          test -f capacitor.config.json
+          test -f "${SDK_DIR}/platforms/android-${ANDROID_COMPILE_SDK}/android.jar"
+          test -x "${SDK_DIR}/build-tools/${ANDROID_BUILD_TOOLS}/aapt2"
 
           npm install --no-save --no-audit --no-fund @capacitor/core@7 @capacitor/cli@7 @capacitor/android@7
           [ -d android ] || npx cap add android
           npx cap sync android
           test -f android/app/src/main/assets/public/index.html
+          test -f android/app/src/main/AndroidManifest.xml
           grep -q 'android.permission.INTERNET' android/app/src/main/AndroidManifest.xml
 
           echo "sdk.dir=${SDK_DIR}" > android/local.properties
           if [ -f android/variables.gradle ]; then
+            cat android/variables.gradle
             COMPILE_SDK="$(grep -E 'compileSdkVersion[[:space:]]*=' android/variables.gradle | head -n1 | grep -oE '[0-9]+' || true)"
-            if [ -n "${COMPILE_SDK}" ] && [ ! -d "${SDK_DIR}/platforms/android-${COMPILE_SDK}" ]; then
-              sdkmanager "platforms;android-${COMPILE_SDK}" "build-tools;${COMPILE_SDK}.0.0"
+            if [ -n "${COMPILE_SDK}" ] && [ ! -f "${SDK_DIR}/platforms/android-${COMPILE_SDK}/android.jar" ]; then
+              echo "Installing Gradle-required platform android-${COMPILE_SDK}..."
+              sdkmanager --sdk_root="${SDK_DIR}" "platforms;android-${COMPILE_SDK}"
+              sdkmanager --sdk_root="${SDK_DIR}" "build-tools;${COMPILE_SDK}.0.0"
             fi
           fi
 
           GRADLE="android/app/build.gradle"
+          test -f "${GRADLE}"
           sed -i -E "s/(versionCode[[:space:]]+)[0-9]+/\1${BUILD}/" "${GRADLE}"
           sed -i -E "s/(versionName[[:space:]]+)\"[^\"]+\"/\1\"${VERSION}\"/" "${GRADLE}"
           grep -qE "versionCode[[:space:]]+${BUILD}" "${GRADLE}"
@@ -120,17 +212,17 @@ jobs:
 
           if [ -n "${GOOGLE_SERVICES_JSON_B64}" ]; then
             printf '%s' "${GOOGLE_SERVICES_JSON_B64}" | tr -d '\r\n' | base64 -d > android/app/google-services.json
-            node -e "const d=JSON.parse(require('fs').readFileSync('android/app/google-services.json','utf8')); const p=(d.client||[]).map(c=>c.client_info?.android_client_info?.package_name); console.log(p.includes(process.env.APP_ID)?'Firebase config OK':'::warning::Package mismatch: '+p.join(','));"
+            node -e "const d=JSON.parse(require('fs').readFileSync('android/app/google-services.json','utf8')); const p=(d.client||[]).map(c=>c.client_info?.android_client_info?.package_name).filter(Boolean); if(!p.includes(process.env.APP_ID)){console.log('::warning::google-services.json package mismatch: '+p.join(','));}else{console.log('Validated google-services.json for '+process.env.APP_ID);}"
             echo "HAS_FIREBASE=true" >> "$GITHUB_ENV"
           else
             echo "HAS_FIREBASE=false" >> "$GITHUB_ENV"
             echo "::notice::GOOGLE_SERVICES_JSON_B64 not set; building without native google-services.json."
           fi
 
-      - name: 7. Cache Gradle
+      - name: 8. Cache Gradle
         uses: gradle/actions/setup-gradle@v4
 
-      - name: 8. Build APK & AAB
+      - name: 9. Build & verify APK & AAB
         env:
           VERSION: ${{ steps.ver.outputs.name }}
           KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
@@ -145,9 +237,11 @@ jobs:
           chmod +x gradlew
 
           ./gradlew assembleDebug --no-daemon --stacktrace
-          test -f app/build/outputs/apk/debug/app-debug.apk
-          cp app/build/outputs/apk/debug/app-debug.apk "../milk-business-hisab-v${VERSION}-debug.apk"
+          DBG_SRC="app/build/outputs/apk/debug/app-debug.apk"
+          test -s "${DBG_SRC}"
+          cp "${DBG_SRC}" "../milk-business-hisab-v${VERSION}-debug.apk"
           echo "DEBUG_APK=milk-business-hisab-v${VERSION}-debug.apk" >> "$GITHUB_ENV"
+          ls -lh "../milk-business-hisab-v${VERSION}-debug.apk"
 
           if [ -n "${KEYSTORE_B64}" ] && [ -n "${KEYSTORE_PASS}" ] && [ -n "${KEY_ALIAS}" ] && [ -n "${KEY_PASS}" ]; then
             printf '%s' "${KEYSTORE_B64}" | tr -d '\r\n' | base64 -d > app/release.keystore
@@ -156,25 +250,30 @@ jobs:
               -Pandroid.injected.signing.store.password="${KEYSTORE_PASS}" \
               -Pandroid.injected.signing.key.alias="${KEY_ALIAS}" \
               -Pandroid.injected.signing.key.password="${KEY_PASS}"
-            test -f app/build/outputs/apk/release/app-release.apk
-            test -f app/build/outputs/bundle/release/app-release.aab
-            cp app/build/outputs/apk/release/app-release.apk "../milk-business-hisab-v${VERSION}.apk"
-            cp app/build/outputs/bundle/release/app-release.aab "../milk-business-hisab-v${VERSION}.aab"
+            REL_APK_SRC="app/build/outputs/apk/release/app-release.apk"
+            REL_AAB_SRC="app/build/outputs/bundle/release/app-release.aab"
+            test -s "${REL_APK_SRC}"
+            test -s "${REL_AAB_SRC}"
+            cp "${REL_APK_SRC}" "../milk-business-hisab-v${VERSION}.apk"
+            cp "${REL_AAB_SRC}" "../milk-business-hisab-v${VERSION}.aab"
             echo "RELEASE_APK=milk-business-hisab-v${VERSION}.apk" >> "$GITHUB_ENV"
             echo "AAB_FILE=milk-business-hisab-v${VERSION}.aab" >> "$GITHUB_ENV"
             echo "APK_TYPE=Signed Release APK" >> "$GITHUB_ENV"
             echo "HAS_RELEASE=true" >> "$GITHUB_ENV"
+            ls -lh "../milk-business-hisab-v${VERSION}.apk" "../milk-business-hisab-v${VERSION}.aab"
           else
             ./gradlew bundleDebug --no-daemon --stacktrace
-            test -f app/build/outputs/bundle/debug/app-debug.aab
-            cp app/build/outputs/bundle/debug/app-debug.aab "../milk-business-hisab-v${VERSION}-debug.aab"
+            DBG_AAB_SRC="app/build/outputs/bundle/debug/app-debug.aab"
+            test -s "${DBG_AAB_SRC}"
+            cp "${DBG_AAB_SRC}" "../milk-business-hisab-v${VERSION}-debug.aab"
             echo "AAB_FILE=milk-business-hisab-v${VERSION}-debug.aab" >> "$GITHUB_ENV"
             echo "APK_TYPE=Debug APK" >> "$GITHUB_ENV"
             echo "HAS_RELEASE=false" >> "$GITHUB_ENV"
+            ls -lh "../milk-business-hisab-v${VERSION}-debug.aab"
             echo "::notice::Signing secrets missing — produced Debug APK & Debug AAB."
           fi
 
-      - name: 9. Upload Milk-Business-Hisab.apk to releases/apk/
+      - name: 10. Upload Milk-Business-Hisab.apk to releases/apk/
         if: github.ref == 'refs/heads/main'
         shell: bash
         run: |
@@ -185,6 +284,11 @@ jobs:
             SRC="${RELEASE_APK}"
           fi
           cp -f "${SRC}" "${APK_REPO_PATH}"
+          test -s "${APK_REPO_PATH}"
+          APK_SIZE="$(du -h "${APK_REPO_PATH}" | cut -f1)"
+          echo "APK_SIZE=${APK_SIZE}" >> "$GITHUB_ENV"
+          echo "Prepared ${APK_REPO_PATH} (${APK_SIZE})"
+
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add -f "${APK_REPO_PATH}"
@@ -192,35 +296,54 @@ jobs:
             git commit -m "chore(apk): update ${APK_REPO_PATH} v${{ steps.ver.outputs.name }} (b${{ steps.ver.outputs.code }}) [skip ci]"
             git pull --rebase origin main
             git push origin HEAD:main
+          else
+            echo "APK unchanged — skipped commit."
           fi
 
-      - name: 10. Upload artifacts
+      - name: 11. Upload Debug APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: Milk-Business-Hisab-v${{ steps.ver.outputs.name }}-b${{ steps.ver.outputs.code }}
-          path: |
-            ${{ env.DEBUG_APK }}
-            ${{ env.RELEASE_APK }}
-            ${{ env.AAB_FILE }}
-          if-no-files-found: warn
+          name: Milk-Business-Hisab-debug-apk-v${{ steps.ver.outputs.name }}-b${{ steps.ver.outputs.code }}
+          path: ${{ env.DEBUG_APK }}
+          if-no-files-found: error
           retention-days: 30
 
-      - name: 11. Build summary & download links
+      - name: 12. Upload Release APK artifact (signed)
+        if: env.HAS_RELEASE == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: Milk-Business-Hisab-release-apk-v${{ steps.ver.outputs.name }}-b${{ steps.ver.outputs.code }}
+          path: ${{ env.RELEASE_APK }}
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: 13. Upload AAB artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Milk-Business-Hisab-aab-v${{ steps.ver.outputs.name }}-b${{ steps.ver.outputs.code }}
+          path: ${{ env.AAB_FILE }}
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: 14. Build summary & download links
         shell: bash
         run: |
+          set -euo pipefail
           REPO="https://github.com/${{ github.repository }}"
           {
             echo "## ${APP_NAME} — APK Build Summary"
             echo "- **Developer:** Poran Studio"
+            echo "- **Package ID:** \`${APP_ID}\`"
             echo "- **Version:** \`${{ steps.ver.outputs.name }}\` (Build \`${{ steps.ver.outputs.code }}\`)"
             echo "- **APK Type:** ${APK_TYPE}"
+            echo "- **APK Size:** ${APK_SIZE:-See Artifact}"
             echo "- **Native Firebase JSON:** \`${HAS_FIREBASE}\`"
             echo "- **Repository:** ${REPO}"
             echo "- **Direct APK Download:** ${REPO}/raw/main/${APK_REPO_PATH}"
             echo "- **APK File Page:** ${REPO}/blob/main/${APK_REPO_PATH}"
           } >> "$GITHUB_STEP_SUMMARY"
 
-      - name: 12. Publish GitHub Release on tag
+      - name: 15. Publish GitHub Release on tag
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
